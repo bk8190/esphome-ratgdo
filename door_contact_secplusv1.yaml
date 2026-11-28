@@ -1,0 +1,26 @@
+---
+# Optional add-on for Security+ 1.0 boards: feed ratgdo an independent door
+# sensor from Home Assistant (a contact sensor, "on" = open). See README,
+# "Security+ 1.0 door contact sensor".
+#
+# substitutions:
+#   door_contact_entity: binary_sensor.my_garage_door_contact
+
+text_sensor:
+  - platform: homeassistant
+    id: ${id_prefix}_door_contact
+    entity_id: ${door_contact_entity}
+    internal: true
+    on_value:
+      - lambda: |-
+          id(${id_prefix}).set_door_contact(x == "on" || x == "off", x == "off");
+
+interval:
+  # Home Assistant keeps the last value it sent; once it is gone that value
+  # is stale. It sends the value again when it reconnects.
+  - interval: 30s
+    then:
+      - lambda: |-
+          if (!api::global_api_server->is_connected_with_state_subscription()) {
+            id(${id_prefix}).set_door_contact(false, false);
+          }

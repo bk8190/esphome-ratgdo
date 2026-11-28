@@ -29,19 +29,29 @@ def function_definition(source: str, pattern: str) -> str:
     return source[match.start() : end]
 
 
-# (packet diagnostics, checked query sender)
+DEFAULT_IDLE_MS = 300000
+
+
+# (packet diagnostics, checked query sender, idle probe interval)
 @pytest.fixture(
     scope="session",
-    params=[(0, 0), (1, 0), (0, 1), (1, 1)],
+    params=[
+        (0, 0, DEFAULT_IDLE_MS),
+        (1, 0, DEFAULT_IDLE_MS),
+        (0, 1, DEFAULT_IDLE_MS),
+        (1, 1, DEFAULT_IDLE_MS),
+        (1, 1, 10000),
+    ],
     ids=[
         "diagnostics_off",
         "diagnostics_on",
         "checked_tx",
         "checked_tx_diagnostics",
+        "checked_tx_fast_idle",
     ],
 )
 def native_runner(tmp_path_factory, request):
-    diagnostics, checked_tx = request.param
+    diagnostics, checked_tx, idle_ms = request.param
     compiler = shutil.which("g++")
     assert compiler, "Native firmware tests require g++"
     build = tmp_path_factory.mktemp("secplus1-native")
@@ -121,6 +131,7 @@ def native_runner(tmp_path_factory, request):
             "-DPROTOCOL_SECPLUSV1",
             f"-DRATGDO_SECPLUS1_DIAGNOSTICS={diagnostics}",
             f"-DRATGDO_SECPLUS1_CHECKED_QUERY_TX={checked_tx}",
+            f"-DRATGDO_SECPLUS1_IDLE_PROBE_MS={idle_ms}",
             "-include",
             str(NATIVE / "runtime.h"),
             "-I",
@@ -141,7 +152,7 @@ def native_runner(tmp_path_factory, request):
         text=True,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    return executable, bool(checked_tx)
+    return executable, bool(checked_tx), idle_ms != DEFAULT_IDLE_MS
 
 
 @pytest.mark.parametrize(
@@ -199,10 +210,23 @@ def native_runner(tmp_path_factory, request):
         "checked_unanswered_then_wall_press",
         "idle_probe_is_slow",
         "wall_press_probes_fast",
+        "contact_edge_probes_now",
+        "contact_repeat_is_ignored",
+        "contact_vetoes_blind_close",
+        "contact_open_allows_blind_close",
+        "contact_closed_opener_confirms_open",
+        "contact_does_not_veto_open",
+        "fast_idle_contact_slows_probe",
+        "fast_idle_without_contact",
+        "fast_idle_contact_lost",
+        "fast_idle_contact_disagrees",
     ],
 )
 def test_secplus1_scenario(native_runner, scenario):
-    executable, checked_tx = native_runner
+    executable, checked_tx, fast_idle = native_runner
+    # The fast-idle build exists only for the scenarios written for it.
+    if scenario.startswith("fast_idle_") != fast_idle:
+        pytest.skip("not built in this configuration")
     # The echo check and the checked sender replace each other.
     if scenario.startswith("checked_" if not checked_tx else "echo_"):
         pytest.skip("not built in this configuration")

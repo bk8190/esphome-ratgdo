@@ -642,6 +642,7 @@ void RATGDOComponent::obstruction_loop()
 }
 
 void RATGDOComponent::query_status() { this->protocol_->call(QueryStatus { }); }
+void RATGDOComponent::set_door_contact(bool valid, bool closed) { this->protocol_->call(DoorContact { valid, closed }); }
 
 void RATGDOComponent::query_openings()
 {

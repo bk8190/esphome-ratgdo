@@ -62,6 +62,12 @@ namespace protocol {
     };
     struct QueryStatus {
     };
+    // What an independent door sensor (for example a contact sensor imported
+    // from Home Assistant) currently reads.
+    struct DoorContact {
+        bool valid; // false: the sensor has no usable reading
+        bool closed;
+    };
     struct QueryOpenings {
     };
     struct ActivateLearn {
@@ -83,6 +89,7 @@ namespace protocol {
         (GetRollingCodeCounter, get_rolling_code_counter),
         (SetClientID, set_client_id),
         (QueryStatus, query_status),
+        (DoorContact, door_contact),
         (QueryOpenings, query_openings),
         (ActivateLearn, activate_learn),
         (InactivateLearn, inactivate_learn),

@@ -885,6 +885,172 @@ void checked_unanswered_then_wall_press()
 }
 #endif
 
+// Independent door sensor (set_door_contact). It is a hint to ask the opener
+// and a veto on a blind close; the reported state still comes from the opener.
+void contact_edge_probes_now()
+{
+    Rig rig;
+    rig.component.set_door_contact(true, true); // Agrees with CLOSED: no traffic.
+    rig.run(1000);
+    CHECK(rig.sent(0x38) == 0);
+    rig.protocol.door_status_probe_();
+    rig.run(1000);
+    CHECK(rig.sent(0x38) == 1);
+    // Someone opens the door with the wall button; the sensor reports it.
+    rig.physical = DoorState::OPENING;
+    rig.component.set_door_contact(true, false);
+    rig.run(500);
+    CHECK(rig.sent(0x38) == 2);
+    CHECK(*rig.component.door_state == DoorState::CLOSED); // Not taken from the sensor.
+    rig.run(3500);
+    CHECK(*rig.component.door_state == DoorState::OPENING);
+    rig.physical = DoorState::OPEN;
+    rig.run(6000);
+    CHECK(*rig.component.door_state == DoorState::OPEN);
+    CHECK(rig.presses == 0);
+    // And closed again by the wall button: the sensor fires at the end of travel.
+    rig.run(20000);
+    const auto queries = rig.sent(0x38);
+    rig.physical = DoorState::CLOSED;
+    rig.component.set_door_contact(true, true);
+    rig.run(4000);
+    CHECK(rig.sent(0x38) >= queries + 2);
+    CHECK(*rig.component.door_state == DoorState::CLOSED);
+    CHECK(rig.presses == 0);
+}
+
+void contact_repeat_is_ignored()
+{
+    Rig rig;
+    rig.component.set_door_contact(true, false); // Disagrees: asks the opener.
+    rig.run(20000);
+    CHECK(*rig.component.door_state == DoorState::CLOSED); // The opener still says closed.
+    const auto queries = rig.sent(0x38);
+    for (int i = 0; i < 10; i++) {
+        rig.component.set_door_contact(true, false);
+        rig.run(100);
+    }
+    CHECK(rig.sent(0x38) == queries);
+}
+
+// False OPEN held, door really closed, opener silent: the close is not sent.
+void contact_vetoes_blind_close()
+{
+    Rig rig(DoorState::OPEN);
+    rig.physical = DoorState::CLOSED;
+    rig.actuate = true;
+    rig.protocol.uart_.echo_unanswered = true;
+    rig.deaf_until = millis() + 60000;
+    rig.component.set_door_contact(true, true);
+    rig.component.door_close();
+    rig.run(12000);
+    CHECK(rig.sent(0x30) == 0);
+    CHECK(rig.component.stats.unverified == 1);
+    rig.run(30000);
+    CHECK(rig.sent(0x30) == 0);
+    CHECK(rig.component.stats.unverified == 1);
+    // The veto is spent with the command: a later close is judged afresh.
+    rig.deaf_until = 0;
+    rig.physical = DoorState::OPEN;
+    rig.component.set_door_contact(true, false);
+    rig.run(8000);
+    rig.component.door_close();
+    rig.until([&] { return rig.presses == 1; });
+}
+
+// Without a closed reading the deadline press goes out as before.
+void contact_open_allows_blind_close()
+{
+    for (int reading = 0; reading < 2; reading++) {
+        Rig rig(DoorState::OPEN);
+        rig.protocol.uart_.echo_unanswered = true;
+        rig.deaf_until = millis() + 60000;
+        if (reading == 0) {
+            rig.component.set_door_contact(true, false);
+        } else {
+            rig.component.set_door_contact(true, true);
+            rig.component.set_door_contact(false, false); // Sensor went away.
+        }
+        rig.component.door_close();
+        rig.run(12000);
+        CHECK(rig.ignored_presses == 1);
+    }
+}
+
+// A stale or stuck sensor cannot block a close the opener itself confirms.
+void contact_closed_opener_confirms_open()
+{
+    Rig rig(DoorState::OPEN);
+    rig.actuate = true;
+    rig.component.set_door_contact(true, true);
+    rig.run(5000);
+    rig.component.door_close();
+    rig.until([&] { return rig.presses == 1; });
+    rig.until([&] { return *rig.component.door_state == DoorState::CLOSING; });
+    CHECK(rig.presses == 1);
+    CHECK(rig.component.stats.unverified == 0);
+}
+
+// An open request is never vetoed.
+void contact_does_not_veto_open()
+{
+    Rig rig;
+    rig.protocol.uart_.echo_unanswered = true;
+    rig.deaf_until = millis() + 60000;
+    rig.component.set_door_contact(true, true);
+    rig.component.door_open();
+    rig.run(12000);
+    CHECK(rig.ignored_presses == 1);
+}
+
+#if RATGDO_SECPLUS1_IDLE_PROBE_MS == 10000
+// Built with a 10 s idle probe: the sensor stretches it to 5 minutes only
+// while it reports and agrees with the opener.
+void fast_idle_contact_slows_probe()
+{
+    Rig rig;
+    rig.component.set_door_contact(true, true);
+    rig.protocol.door_status_probe_();
+    rig.run(299000);
+    CHECK(rig.sent(0x38) == 1);
+    rig.run(2000);
+    CHECK(rig.sent(0x38) == 2);
+}
+
+void fast_idle_without_contact()
+{
+    Rig rig;
+    rig.protocol.door_status_probe_();
+    rig.run(61000);
+    CHECK(rig.sent(0x38) == 7);
+}
+
+void fast_idle_contact_lost()
+{
+    Rig rig;
+    rig.component.set_door_contact(true, true);
+    rig.protocol.door_status_probe_();
+    rig.run(30000);
+    CHECK(rig.sent(0x38) == 1);
+    rig.component.set_door_contact(false, false);
+    rig.run(61000);
+    CHECK(rig.sent(0x38) >= 7);
+}
+
+void fast_idle_contact_disagrees()
+{
+    Rig rig;
+    rig.protocol.door_status_probe_();
+    rig.component.set_door_contact(true, false); // Sensor fell off: opener says closed.
+    rig.run(30000);
+    CHECK(*rig.component.door_state == DoorState::CLOSED);
+    const auto queries = rig.sent(0x38);
+    rig.run(60000);
+    const auto later = rig.sent(0x38) - queries;
+    CHECK(later >= 5 && later <= 7); // The normal rate, not the fast one.
+}
+#endif
+
 int main(int argc, char** argv)
 {
     const std::map<std::string, void (*)()> scenarios = {
@@ -943,6 +1109,18 @@ int main(int argc, char** argv)
 #endif
         { "idle_probe_is_slow", idle_probe_is_slow },
         { "wall_press_probes_fast", wall_press_probes_fast },
+        { "contact_edge_probes_now", contact_edge_probes_now },
+        { "contact_repeat_is_ignored", contact_repeat_is_ignored },
+        { "contact_vetoes_blind_close", contact_vetoes_blind_close },
+        { "contact_open_allows_blind_close", contact_open_allows_blind_close },
+        { "contact_closed_opener_confirms_open", contact_closed_opener_confirms_open },
+        { "contact_does_not_veto_open", contact_does_not_veto_open },
+#if RATGDO_SECPLUS1_IDLE_PROBE_MS == 10000
+        { "fast_idle_contact_slows_probe", fast_idle_contact_slows_probe },
+        { "fast_idle_without_contact", fast_idle_without_contact },
+        { "fast_idle_contact_lost", fast_idle_contact_lost },
+        { "fast_idle_contact_disagrees", fast_idle_contact_disagrees },
+#endif
     };
     try {
         CHECK(argc == 2);

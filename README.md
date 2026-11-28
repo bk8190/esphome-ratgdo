@@ -90,6 +90,37 @@ wall panel. Use it where a real Security+ 1.0 panel is installed: if the opener
 is silent for 35 seconds after boot, ratgdo otherwise starts emulating one
 beside the real one.
 
+### Security+ 1.0 door contact sensor (optional)
+
+A basic wall panel never reports door position, so ratgdo learns that a remote
+or the wall button moved the door only from its routine status query. If Home
+Assistant has an independent contact sensor on the door, include
+`door_contact_secplusv1.yaml` to pass its reading to ratgdo:
+
+```yaml
+substitutions:
+  door_contact_entity: binary_sensor.my_garage_door_contact  # "on" = open
+packages:
+  ratgdo: !include v25iboard_secplusv1.yaml
+  door_contact: !include door_contact_secplusv1.yaml
+```
+
+The package calls `set_door_contact(valid, closed)` on the ratgdo component.
+ratgdo uses the reading in three ways, and never reports it as the door state:
+
+- **Hint.** When the reading changes and differs from the state ratgdo holds,
+  ratgdo queries the opener at once and keeps querying for 15 seconds.
+- **Fewer routine queries.** While the reading agrees with the settled state,
+  a settled door is queried every `RATGDO_SECPLUS1_CONTACT_IDLE_PROBE_MS`
+  (default 300000) instead of every `RATGDO_SECPLUS1_IDLE_PROBE_MS`. If the
+  sensor has no reading, Home Assistant is disconnected, or the reading
+  disagrees with the opener, the normal interval applies.
+- **No blind close.** Close is a toggle. Normally, if the opener does not
+  answer status queries for 10 seconds, ratgdo presses anyway. If the sensor
+  reads closed, a close is not sent in that case; it counts as an unverified
+  command. A close the opener confirms as needed is always sent, so a stale or
+  stuck sensor cannot block it.
+
 `-DRATGDO_SECPLUS1_ABORT_TEST=1` is for a supervised hardware test only. The
 Query status button then sends 30 deliberately abandoned queries, to confirm
 that the opener ignores them. Do not leave it flashed.

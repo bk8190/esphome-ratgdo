@@ -73,6 +73,7 @@ public:
     void set_closing_duration(float value) { closing_duration = value; }
     void query_openings() { }
     void query_status() { protocol_->call(protocol::QueryStatus { }); }
+    void set_door_contact(bool valid, bool closed) { protocol_->call(protocol::DoorContact { valid, closed }); }
     void door_open();
     void door_close();
     void door_stop();

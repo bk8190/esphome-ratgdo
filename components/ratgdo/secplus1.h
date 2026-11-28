@@ -140,6 +140,10 @@ namespace secplus1 {
         // Something on the bus suggests the door may be about to move without
         // a command from us: probe fast for a short window.
         void note_door_suspect_();
+        // An independent door sensor's reading (RATGDOComponent::set_door_contact).
+        void door_contact_(bool valid, bool closed);
+        // The sensor reads the same as the settled door state we hold.
+        bool door_contact_agrees_() const;
         // Compare the first byte read after a query with the byte we sent.
         void check_tx_echo_();
 
@@ -244,6 +248,8 @@ namespace secplus1 {
         uint32_t maybe_door_state_since_ { 0 };
         DoorAction pending_door_action_ { DoorAction::UNKNOWN };
         DoorAction watched_door_action_ { DoorAction::UNKNOWN };
+        // The last action asked of door_action() that is still being carried out.
+        DoorAction requested_door_action_ { DoorAction::UNKNOWN };
         DoorState watched_door_baseline_ { DoorState::UNKNOWN };
         WallPanelEmulationState wall_panel_emulation_state_ { WallPanelEmulationState::WAITING };
         // Consecutive valid door-status replies seen while a press is gated.
@@ -255,6 +261,8 @@ namespace secplus1 {
         bool tx_echo_pending_ { false };
         uint8_t tx_echo_expected_ { 0 };
         bool door_suspect_ { false };
+        bool door_contact_valid_ { false };
+        bool door_contact_closed_ { false };
         // The query being sent is already the one retry of an aborted query.
         bool tx_query_retried_ { false };
         uint8_t abort_test_remaining_ { 0 };

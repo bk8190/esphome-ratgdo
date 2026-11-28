@@ -298,6 +298,8 @@ public:
 
     // button functionality
     void query_status();
+    // Report what an independent door sensor reads; see README.
+    void set_door_contact(bool valid, bool closed);
     void query_openings();
     void sync();
 

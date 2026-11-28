@@ -29,6 +29,13 @@
 #ifndef RATGDO_SECPLUS1_IDLE_PROBE_MS
 #define RATGDO_SECPLUS1_IDLE_PROBE_MS 300000
 #endif
+// How often a settled door is re-checked while an independent door sensor
+// (set_door_contact) is reporting and agrees with the state we hold. The
+// sensor announces a door moved by a remote or the wall button, so the routine
+// query can be rare. Never shorter than RATGDO_SECPLUS1_IDLE_PROBE_MS.
+#ifndef RATGDO_SECPLUS1_CONTACT_IDLE_PROBE_MS
+#define RATGDO_SECPLUS1_CONTACT_IDLE_PROBE_MS 300000
+#endif
 // Supervised hardware test only: the Query status button sends a burst of
 // deliberately abandoned queries, to confirm the opener ignores them.
 #ifndef RATGDO_SECPLUS1_ABORT_TEST
@@ -100,6 +107,9 @@ namespace secplus1 {
     // ratgdo cannot see (RF remote, mechanical) stays unreported. The checked
     // query sender removes that exposure and can use a short interval again.
     static constexpr uint32_t DOOR_STATUS_IDLE_INTERVAL = RATGDO_SECPLUS1_IDLE_PROBE_MS;
+    static constexpr uint32_t DOOR_STATUS_CONTACT_IDLE_INTERVAL = RATGDO_SECPLUS1_CONTACT_IDLE_PROBE_MS > RATGDO_SECPLUS1_IDLE_PROBE_MS
+        ? RATGDO_SECPLUS1_CONTACT_IDLE_PROBE_MS
+        : RATGDO_SECPLUS1_IDLE_PROBE_MS;
     // An aborted checked query is sent again once, this much later. The bus
     // carries interfering pulses about every 102 ms, often several periods
     // running, so the retry aims for the middle of a period (2.5 periods).
@@ -166,6 +176,7 @@ namespace secplus1 {
         this->cancel_door_state_expiry();
         this->clear_deferred_door_action_();
         this->clear_door_command_watch_();
+        this->requested_door_action_ = DoorAction::UNKNOWN;
         this->door_state = DoorState::UNKNOWN;
         this->ratgdo_->cancel_position_target_();
         this->maybe_door_state = DoorState::UNKNOWN;
@@ -234,8 +245,51 @@ namespace secplus1 {
         }
         uint32_t next_ms = (this->door_state == DoorState::UNKNOWN || this->flags_.door_moving || correction_pending || watching_command || this->door_suspect_)
             ? DOOR_STATUS_FAST_INTERVAL
-            : DOOR_STATUS_IDLE_INTERVAL;
+            : this->door_contact_agrees_() ? DOOR_STATUS_CONTACT_IDLE_INTERVAL
+                                           : DOOR_STATUS_IDLE_INTERVAL;
         this->schedule_door_status_probe_(next_ms);
+    }
+
+    bool Secplus1::door_contact_agrees_() const
+    {
+        if (!this->door_contact_valid_) {
+            return false;
+        }
+        if (this->door_state == DoorState::CLOSED) {
+            return this->door_contact_closed_;
+        }
+        // A contact sensor only tells closed from not closed.
+        return (this->door_state == DoorState::OPEN || this->door_state == DoorState::STOPPED) && !this->door_contact_closed_;
+    }
+
+    void Secplus1::door_contact_(bool valid, bool closed)
+    {
+        closed = valid && closed;
+        if (valid == this->door_contact_valid_ && closed == this->door_contact_closed_) {
+            return;
+        }
+        this->door_contact_valid_ = valid;
+        this->door_contact_closed_ = closed;
+        const char* reading = !valid ? "no reading" : (closed ? "closed" : "open");
+        ESP_LOGD(TAG, "Door contact: %s, door state: %s", reading, LOG_STR_ARG(DoorState_to_string(this->door_state)));
+        if (this->door_state == DoorState::UNKNOWN) {
+            return; // Already probing fast.
+        }
+        if (!valid) {
+            // Without the sensor the routine query is the only way to notice a
+            // door moved by something else. Do not sit out a long timer.
+            this->schedule_door_status_probe_(DOOR_STATUS_IDLE_INTERVAL < DOOR_STATUS_FAST_INTERVAL ? DOOR_STATUS_IDLE_INTERVAL : DOOR_STATUS_FAST_INTERVAL);
+            return;
+        }
+        // The sensor is only a hint that the door moved: ask the opener now and
+        // keep asking for a while, as after a wall-panel press. The state we
+        // report still comes from the opener alone.
+        const bool settled_closed = this->door_state == DoorState::CLOSED;
+        if (closed != settled_closed || this->flags_.door_moving) {
+            this->door_suspect_ = true;
+            this->door_suspect_since_ = millis();
+            this->schedule_door_status_probe_(0);
+        }
     }
 
     void Secplus1::note_door_suspect_()
@@ -588,6 +642,7 @@ namespace secplus1 {
         this->clear_deferred_door_action_();
         this->on_door_state_.clear();
         this->cancel_door_state_expiry();
+        this->requested_door_action_ = DoorAction::UNKNOWN;
     }
 
     void Secplus1::door_action(DoorAction action)
@@ -615,6 +670,7 @@ namespace secplus1 {
         // action, or direction sequence, even when already satisfied by state.
         // Preserve release bytes: a press already on the bus must be released.
         this->cancel_door_action();
+        this->requested_door_action_ = action;
 
         if ((action == DoorAction::OPEN || action == DoorAction::CLOSE) && this->door_state == DoorState::UNKNOWN) {
             this->defer_door_action_(action);
@@ -752,6 +808,21 @@ namespace secplus1 {
         const auto waited = millis() - this->door_press_gate_started_;
         const bool healthy = this->door_press_gate_good_ >= DOOR_PRESS_GATE_GOOD_REPLIES;
         if (healthy || waited >= DOOR_PRESS_GATE_DEADLINE) {
+            const bool contact_closed = this->door_contact_valid_ && this->door_contact_closed_;
+            if (!healthy && contact_closed && this->requested_door_action_ == DoorAction::CLOSE) {
+                // Close is a toggle. The opener has not confirmed the door is
+                // open, and an independent sensor reads closed: a press now
+                // would more likely open a closed door than close an open one.
+                ESP_LOGW(TAG, "Opener not answering status queries after %" PRIu32 "ms and the door contact reads closed; close not sent", waited);
+                this->door_command_unverified_++;
+                this->log_door_command_stats_("blind close vetoed by door contact");
+                this->cancel_door_action();
+                this->publish_door_command_stats_();
+                return;
+            }
+            if (healthy && contact_closed && this->requested_door_action_ == DoorAction::CLOSE) {
+                ESP_LOGW(TAG, "Door contact reads closed but the opener confirms %s; sending the close", LOG_STR_ARG(DoorState_to_string(this->door_state)));
+            }
             if (!healthy) {
                 ESP_LOGW(TAG, "Opener not answering status queries after %" PRIu32 "ms; pressing anyway", waited);
             } else if (waited > DOOR_PRESS_WARMUP_QUERIES * DOOR_PRESS_WARMUP_INTERVAL + DOOR_PRESS_GATE_RECHECK) {
@@ -814,6 +885,10 @@ namespace secplus1 {
 
     Result Secplus1::call(Args args)
     {
+        if (args.tag == Args::Tag::door_contact) {
+            this->door_contact_(args.value.door_contact.valid, args.value.door_contact.closed);
+            return { };
+        }
         if (args.tag == Args::Tag::query_status) {
 #if RATGDO_SECPLUS1_BUS_SCOPE
             this->bus_scope_();
